@@ -1,0 +1,1025 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ESP32-S3 RFID BLE Tag Monitor</title>
+  <style>
+    :root {
+      --bg: #0c1017;
+      --surface: #161c26;
+      --surface-hover: #1f2736;
+      --surface-border: #2b3547;
+      --primary: #3b82f6;
+      --primary-hover: #2563eb;
+      --accent: #06b6d4;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --danger: #ef4444;
+      --text: #f3f4f6;
+      --text-muted: #9ca3af;
+      --code-bg: #090d14;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    /* Header */
+    header {
+      background: var(--surface);
+      border: 1px solid var(--surface-border);
+      border-radius: 12px;
+      padding: 16px 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-icon {
+      width: 40px;
+      height: 40px;
+      background: linear-gradient(135deg, var(--primary), var(--accent));
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: bold;
+      font-size: 20px;
+    }
+
+    .brand-text h1 {
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .brand-text p {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    button {
+      padding: 10px 18px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      transition: all 0.2s ease;
+    }
+
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--primary);
+      color: #fff;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: var(--primary-hover);
+    }
+
+    .btn-danger {
+      background: transparent;
+      border-color: var(--danger);
+      color: var(--danger);
+    }
+    .btn-danger:hover:not(:disabled) {
+      background: rgba(239, 68, 68, 0.1);
+    }
+
+    .btn-secondary {
+      background: var(--surface-hover);
+      border-color: var(--surface-border);
+      color: var(--text);
+    }
+    .btn-secondary:hover:not(:disabled) {
+      border-color: var(--text-muted);
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 20px;
+      font-size: 12px;
+      font-weight: 600;
+      background: rgba(156, 163, 175, 0.15);
+      color: var(--text-muted);
+    }
+
+    .badge.connected {
+      background: rgba(16, 185, 129, 0.15);
+      color: var(--success);
+      border: 1px solid rgba(16, 185, 129, 0.3);
+    }
+
+    .badge.scanning {
+      background: rgba(245, 158, 11, 0.15);
+      color: var(--warning);
+      border: 1px solid rgba(245, 158, 11, 0.3);
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    /* Stats Grid */
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 16px;
+    }
+
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--surface-border);
+      border-radius: 12px;
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .stat-label {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+
+    .stat-value {
+      font-size: 26px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .stat-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    /* Controls Bar */
+    .controls-bar {
+      background: var(--surface);
+      border: 1px solid var(--surface-border);
+      border-radius: 12px;
+      padding: 14px 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .search-box {
+      flex: 1;
+      min-width: 260px;
+      position: relative;
+    }
+
+    .search-input {
+      width: 100%;
+      background: var(--code-bg);
+      border: 1px solid var(--surface-border);
+      border-radius: 8px;
+      padding: 10px 14px;
+      color: var(--text);
+      font-size: 13px;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+    .search-input:focus {
+      border-color: var(--primary);
+    }
+
+    .control-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    /* Main Table */
+    .table-container {
+      background: var(--surface);
+      border: 1px solid var(--surface-border);
+      border-radius: 12px;
+      overflow: hidden;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .table-scroll {
+      overflow-y: auto;
+      max-height: 550px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: left;
+      font-size: 13px;
+    }
+
+    th {
+      background: #111722;
+      padding: 12px 16px;
+      color: var(--text-muted);
+      font-weight: 600;
+      font-size: 12px;
+      border-bottom: 1px solid var(--surface-border);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+
+    td {
+      padding: 12px 16px;
+      border-bottom: 1px solid rgba(43, 53, 71, 0.4);
+      vertical-align: middle;
+    }
+
+    tr:hover {
+      background: var(--surface-hover);
+    }
+
+    tr.highlight {
+      animation: pulse 1s ease;
+    }
+
+    @keyframes pulse {
+      0% { background: rgba(59, 130, 246, 0.25); }
+      100% { background: transparent; }
+    }
+
+    .epc-text {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      color: #93c5fd;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .copy-btn {
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      cursor: pointer;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 11px;
+    }
+    .copy-btn:hover {
+      background: rgba(255, 255, 255, 0.1);
+      color: var(--text);
+    }
+
+    .reads-pill {
+      background: rgba(59, 130, 246, 0.15);
+      color: var(--primary);
+      padding: 2px 8px;
+      border-radius: 12px;
+      font-weight: 700;
+      font-size: 11px;
+    }
+
+    .rssi-bar-container {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 120px;
+    }
+
+    .rssi-bar {
+      flex: 1;
+      height: 6px;
+      background: rgba(255, 255, 255, 0.1);
+      border-radius: 3px;
+      overflow: hidden;
+    }
+
+    .rssi-fill {
+      height: 100%;
+      border-radius: 3px;
+      background: var(--success);
+    }
+
+    /* Terminal Drawer */
+    .terminal-container {
+      background: var(--code-bg);
+      border: 1px solid var(--surface-border);
+      border-radius: 12px;
+      padding: 14px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .terminal-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+
+    .terminal-logs {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      color: #a5b4fc;
+      max-height: 140px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .terminal-line {
+      line-height: 1.4;
+      word-break: break-all;
+    }
+
+    .terminal-line .time {
+      color: #6b7280;
+      margin-right: 8px;
+    }
+
+    /* Command Sender */
+    .send-box {
+      display: flex;
+      gap: 8px;
+      margin-top: 4px;
+    }
+
+    .send-input {
+      flex: 1;
+      background: #111722;
+      border: 1px solid var(--surface-border);
+      border-radius: 6px;
+      padding: 8px 12px;
+      color: var(--text);
+      font-size: 12px;
+      outline: none;
+    }
+
+    .empty-state {
+      padding: 60px 20px;
+      text-align: center;
+      color: var(--text-muted);
+    }
+
+    .empty-icon {
+      font-size: 40px;
+      margin-bottom: 12px;
+      opacity: 0.4;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Header -->
+  <header>
+    <div class="brand">
+      <div class="brand-icon">RFID</div>
+      <div class="brand-text">
+        <h1>ESP32-S3 RFID Web Bluetooth Monitor</h1>
+        <p>Real-Time BLE Nordic UART Receiver & Tag Packet Filter</p>
+      </div>
+    </div>
+    <div class="actions">
+      <div id="statusBadge" class="badge">
+        <span class="status-dot"></span>
+        <span id="statusText">Disconnected</span>
+      </div>
+      <button id="connectBtn" class="btn-primary" onclick="toggleConnect()">
+        <svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24"><path d="M17.71 7.71L12 2h-1v7.59L6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 11 14.41V22h1l5.71-5.71-4.3-4.29 4.3-4.29zM13 5.83l1.88 1.88L13 9.59V5.83zm1.88 10.46L13 18.17v-3.76l1.88 1.88z"/></svg>
+        Connect BLE Device
+      </button>
+      <button id="clearBtn" class="btn-secondary" onclick="clearInventory()">Clear Tags</button>
+      <button id="exportCsvBtn" class="btn-secondary" onclick="exportCSV()">Export CSV</button>
+    </div>
+  </header>
+
+  <!-- Metrics Grid -->
+  <div class="stats-grid">
+    <div class="stat-card">
+      <span class="stat-label">Unique Tags</span>
+      <span id="uniqueTagsCount" class="stat-value">0</span>
+      <span class="stat-sub">Distinct EPCs filtered</span>
+    </div>
+    <div class="stat-card">
+      <span class="stat-label">Total Tag Reads</span>
+      <span id="totalReadsCount" class="stat-value">0</span>
+      <span class="stat-sub">Cumulative packet receipts</span>
+    </div>
+    <div class="stat-card">
+      <span class="stat-label">Read Rate</span>
+      <span id="readRateVal" class="stat-value">0.0 <span style="font-size: 16px;">tags/s</span></span>
+      <span class="stat-sub">Live ingestion speed</span>
+    </div>
+    <div class="stat-card">
+      <span class="stat-label">Data Throughput</span>
+      <span id="throughputVal" class="stat-value">0.0 <span style="font-size: 16px;">KB/s</span></span>
+      <span id="totalBytesVal" class="stat-sub">0 KB total stream</span>
+    </div>
+    <div class="stat-card">
+      <span class="stat-label">Active Time</span>
+      <span id="sessionTimerVal" class="stat-value">00:00</span>
+      <span id="packetSpeedSub" class="stat-sub">Status: Idle</span>
+    </div>
+  </div>
+
+  <!-- Search & Filter Controls -->
+  <div class="controls-bar">
+    <div class="search-box">
+      <input type="text" id="searchInput" class="search-input" placeholder="Search EPC (e.g. 793092...)" oninput="renderTable()">
+    </div>
+    <div class="control-actions">
+      <label style="font-size: 12px; color: var(--text-muted); display: flex; align-items: center; gap: 6px; cursor: pointer;">
+        <input type="checkbox" id="autoScrollCheck" checked> Auto-Scroll
+      </label>
+      <label style="font-size: 12px; color: var(--text-muted); display: flex; align-items: center; gap: 6px; cursor: pointer;">
+        <input type="checkbox" id="soundCheck"> Audio Alert
+      </label>
+      <button id="pauseBtn" class="btn-secondary" onclick="togglePause()">Pause Feed</button>
+    </div>
+  </div>
+
+  <!-- Tag Inventory Table -->
+  <div class="table-container">
+    <div class="table-scroll" id="tableScroll">
+      <table>
+        <thead>
+          <tr>
+            <th style="width: 60px;">#</th>
+            <th>EPC (Electronic Product Code)</th>
+            <th style="width: 100px;">Length</th>
+            <th style="width: 160px;">RSSI</th>
+            <th style="width: 90px;">Reads</th>
+            <th style="width: 100px;">CRC</th>
+            <th style="width: 150px;">Last Seen</th>
+          </tr>
+        </thead>
+        <tbody id="tagTableBody">
+          <tr>
+            <td colspan="7">
+              <div class="empty-state">
+                <div class="empty-icon">&#128225;</div>
+                <p>No RFID tags detected yet. Click "Connect BLE Device" to start streaming.</p>
+              </div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Diagnostic Logs & Serial Terminal -->
+  <div class="terminal-container">
+    <div class="terminal-header">
+      <span>RAW BLE SERIAL LOGS & SEND CONSOLE</span>
+      <button class="copy-btn" onclick="clearLogs()">Clear Log</button>
+    </div>
+    <div class="terminal-logs" id="terminalLogs">
+      <div class="terminal-line"><span class="time">[INIT]</span> Ready. Click "Connect BLE Device" in Chrome.</div>
+    </div>
+    <div class="send-box">
+      <input type="text" id="cmdInput" class="send-input" placeholder="Send serial command to ESP32 UART1 TX (e.g. INV, START, STOP, \r\n)..." onkeydown="if(event.key==='Enter') sendCommand()">
+      <button class="btn-secondary" style="padding: 6px 14px;" onclick="sendCommand()">Send</button>
+      <button class="btn-secondary" style="padding: 6px 12px; background: #2563eb; color: #fff; border-color: #3b82f6;" onclick="sendText('INV')" title="Trigger single Tag Inventory (Cmd 0x01)">Scan (INV)</button>
+      <button class="btn-secondary" style="padding: 6px 12px; background: #059669; color: #fff; border-color: #10b981;" onclick="sendText('START')" title="Start Continuous Auto-Inventory">Start Auto</button>
+      <button class="btn-secondary" style="padding: 6px 12px; background: #dc2626; color: #fff; border-color: #ef4444;" onclick="sendText('STOP')" title="Stop Continuous Auto-Inventory">Stop Auto</button>
+    </div>
+  </div>
+
+  <script>
+    // Bluetooth UUIDs (Nordic UART Service)
+    const NUS_SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+    const NUS_TX_CHAR_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e'; // ESP32 -> Web (Notify)
+    const NUS_RX_CHAR_UUID = '6e400002-b5a3-f393-e0a9-e50e24dcca9e'; // Web -> ESP32 (Write)
+
+    // State Variables
+    let bleDevice = null;
+    let bleServer = null;
+    let txCharacteristic = null;
+    let rxCharacteristic = null;
+    let isConnected = false;
+    let isPaused = false;
+
+    // Buffer for streaming accumulation
+    let streamBuffer = [];
+    let textBuffer = "";
+
+    // Tag Map: EPC -> { epc, len, count, rssi, crc, firstSeen, lastSeen, index }
+    let tagMap = new Map();
+    let totalReads = 0;
+    let totalBytesReceived = 0;
+    let sessionStartTime = null;
+    let readRateCounter = 0;
+    let byteRateCounter = 0;
+
+    // Protocol Header: 15 00 01 03 01 01
+    const RFID_HEADER = [0x15, 0x00, 0x01, 0x03, 0x01, 0x01];
+
+    // Audio Context for Beep
+    let audioCtx = null;
+
+    function playBeep() {
+      if (!document.getElementById('soundCheck').checked) return;
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.frequency.value = 880;
+        gain.gain.setValueAtTime(0.05, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.08);
+        osc.start();
+        osc.stop(audioCtx.currentTime + 0.08);
+      } catch (e) {}
+    }
+
+    // Connect / Disconnect Toggle
+    async function toggleConnect() {
+      if (isConnected) {
+        disconnect();
+      } else {
+        await connect();
+      }
+    }
+
+    async function connect() {
+      if (!navigator.bluetooth) {
+        alert("Web Bluetooth is not supported or enabled in this browser. Please use Google Chrome or Microsoft Edge.");
+        return;
+      }
+
+      try {
+        log("Requesting Bluetooth device...");
+        updateStatus("scanning", "Scanning...");
+
+        bleDevice = await navigator.bluetooth.requestDevice({
+          filters: [
+            { namePrefix: 'S3-RFID' },
+            { namePrefix: 'S3-BLE' },
+            { services: [NUS_SERVICE_UUID] }
+          ],
+          optionalServices: [NUS_SERVICE_UUID]
+        }).catch(async (err) => {
+          // Fallback to accepting all devices if prefix filter doesn't catch it
+          log("Retrying with broad device discovery...");
+          return await navigator.bluetooth.requestDevice({
+            acceptAllDevices: true,
+            optionalServices: [NUS_SERVICE_UUID]
+          });
+        });
+
+        bleDevice.addEventListener('gattserverdisconnected', onDisconnected);
+
+        log(`Connecting to GATT Server on '${bleDevice.name || 'ESP32'}'...`);
+        bleServer = await bleDevice.gatt.connect();
+
+        log("Getting Nordic UART Service...");
+        const service = await bleServer.getPrimaryService(NUS_SERVICE_UUID);
+
+        log("Getting TX Notification Characteristic...");
+        txCharacteristic = await service.getCharacteristic(NUS_TX_CHAR_UUID);
+        await txCharacteristic.startNotifications();
+        txCharacteristic.addEventListener('characteristicvaluechanged', handleNotifications);
+
+        try {
+          rxCharacteristic = await service.getCharacteristic(NUS_RX_CHAR_UUID);
+          log("RX Characteristic ready for 2-way commands.");
+        } catch (e) {
+          log("Note: RX write characteristic not available.");
+        }
+
+        isConnected = true;
+        updateStatus("connected", `Connected (${bleDevice.name || 'ESP32'})`);
+        document.getElementById('connectBtn').textContent = "Disconnect";
+        document.getElementById('connectBtn').classList.remove('btn-primary');
+        document.getElementById('connectBtn').classList.add('btn-danger');
+
+        sessionStartTime = new Date();
+        log("BLE Stream active. Waiting for tag packets...");
+
+      } catch (error) {
+        log(`Connection failed: ${error.message}`);
+        updateStatus("disconnected", "Disconnected");
+      }
+    }
+
+    function disconnect() {
+      if (bleDevice && bleDevice.gatt.connected) {
+        bleDevice.gatt.disconnect();
+      }
+      onDisconnected();
+    }
+
+    function onDisconnected() {
+      isConnected = false;
+      updateStatus("disconnected", "Disconnected");
+      document.getElementById('connectBtn').innerHTML = `<svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24"><path d="M17.71 7.71L12 2h-1v7.59L6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 11 14.41V22h1l5.71-5.71-4.3-4.29 4.3-4.29zM13 5.83l1.88 1.88L13 9.59V5.83zm1.88 10.46L13 18.17v-3.76l1.88 1.88z"/></svg> Connect BLE Device`;
+      document.getElementById('connectBtn').classList.remove('btn-danger');
+      document.getElementById('connectBtn').classList.add('btn-primary');
+      log("Bluetooth device disconnected.");
+    }
+
+    // Ingest Incoming Stream Chunks
+    function handleNotifications(event) {
+      const dataView = event.target.value;
+      const bytes = new Uint8Array(dataView.buffer, dataView.byteOffset, dataView.byteLength);
+
+      totalBytesReceived += bytes.length;
+      byteRateCounter += bytes.length;
+
+      // Accumulate into binary buffer
+      for (let i = 0; i < bytes.length; i++) {
+        streamBuffer.push(bytes[i]);
+      }
+
+      // Also append to text representation for ASCII hex stream parsing
+      let chunkStr = "";
+      for (let i = 0; i < bytes.length; i++) {
+        chunkStr += String.fromCharCode(bytes[i]);
+      }
+      textBuffer += chunkStr;
+
+      // Run packet parsers
+      parseBinaryStream();
+      parseAsciiStream();
+
+      // Guard against infinite memory growth if buffer has unparseable data
+      if (streamBuffer.length > 32768) streamBuffer = streamBuffer.slice(-8192);
+      if (textBuffer.length > 32768) textBuffer = textBuffer.slice(-8192);
+    }
+
+    // Parser 1: Raw Binary Stream Parser
+    function parseBinaryStream() {
+      while (streamBuffer.length >= 10) {
+        // Find header: 15 00 01 03 01 01
+        let headerIdx = -1;
+        for (let i = 0; i <= streamBuffer.length - 6; i++) {
+          if (streamBuffer[i] === RFID_HEADER[0] &&
+              streamBuffer[i+1] === RFID_HEADER[1] &&
+              streamBuffer[i+2] === RFID_HEADER[2] &&
+              streamBuffer[i+3] === RFID_HEADER[3] &&
+              streamBuffer[i+4] === RFID_HEADER[4] &&
+              streamBuffer[i+5] === RFID_HEADER[5]) {
+            headerIdx = i;
+            break;
+          }
+        }
+
+        if (headerIdx === -1) {
+          // Keep the last 5 bytes in case a header was split across packets
+          streamBuffer = streamBuffer.slice(Math.max(0, streamBuffer.length - 5));
+          break;
+        }
+
+        // Drop bytes prior to header
+        if (headerIdx > 0) {
+          streamBuffer = streamBuffer.slice(headerIdx);
+        }
+
+        // Need at least header (6) + length (1)
+        if (streamBuffer.length < 7) break;
+
+        const epcLen = streamBuffer[6];
+        if (epcLen <= 0 || epcLen > 64) {
+          // Corrupt length byte, skip this false header
+          streamBuffer = streamBuffer.slice(1);
+          continue;
+        }
+
+        // Total packet length = 6 (header) + 1 (len) + epcLen + 1 (rssi) + 2 (crc) = 10 + epcLen
+        const packetLen = 10 + epcLen;
+        if (streamBuffer.length < packetLen) {
+          // Packet still incomplete, wait for more chunks
+          break;
+        }
+
+        // Extract EPC
+        const epcBytes = streamBuffer.slice(7, 7 + epcLen);
+        let epcHex = "";
+        for (let b of epcBytes) {
+          epcHex += b.toString(16).padStart(2, '0').toUpperCase();
+        }
+
+        // Extract RSSI & CRC
+        const rssi = streamBuffer[7 + epcLen];
+        const crc = (streamBuffer[8 + epcLen] << 8) | streamBuffer[9 + epcLen];
+        const crcHex = crc.toString(16).padStart(4, '0').toUpperCase();
+
+        // Register Tag
+        registerTagPacket(epcHex, epcLen, rssi, '0x' + crcHex);
+
+        // Advance buffer past this packet
+        streamBuffer = streamBuffer.slice(packetLen);
+      }
+    }
+
+    // Parser 2: ASCII Hex Text Parser (e.g. "15 00 01 03 01 01 0c 79 30 92 ...")
+    function parseAsciiStream() {
+      // Regex looking for the 6 fixed bytes: 15 00 01 03 01 01 followed by length
+      const headerRegex = /15\s+00\s+01\s+03\s+01\s+01\s+([0-9a-fA-F]{2})\s+/i;
+      
+      let match;
+      while ((match = headerRegex.exec(textBuffer)) !== null) {
+        const matchIdx = match.index;
+        const epcLen = parseInt(match[1], 16);
+        
+        if (isNaN(epcLen) || epcLen <= 0 || epcLen > 64) {
+          textBuffer = textBuffer.slice(matchIdx + 1);
+          continue;
+        }
+
+        const afterLenIdx = matchIdx + match[0].length;
+        const remainder = textBuffer.slice(afterLenIdx);
+
+        // We need: epcLen hex bytes + 1 rssi hex byte + 2 crc hex bytes = epcLen + 3 hex bytes
+        const tokens = remainder.trim().split(/\s+/);
+        const neededTokens = epcLen + 3;
+
+        if (tokens.length < neededTokens) {
+          // Wait for more tokens to arrive
+          break;
+        }
+
+        // Extract EPC
+        let epcHex = "";
+        for (let i = 0; i < epcLen; i++) {
+          epcHex += tokens[i].toUpperCase().padStart(2, '0');
+        }
+
+        // RSSI & CRC
+        const rssi = parseInt(tokens[epcLen], 16) || 0;
+        const crcHex = (tokens[epcLen + 1] + tokens[epcLen + 2]).toUpperCase();
+
+        registerTagPacket(epcHex, epcLen, rssi, '0x' + crcHex);
+
+        // Advance textBuffer past this matched packet
+        textBuffer = remainder;
+      }
+    }
+
+    // Process a filtered tag
+    function registerTagPacket(epc, len, rssi, crc) {
+      totalReads++;
+      readRateCounter++;
+
+      const now = new Date();
+      let isNew = false;
+
+      if (!tagMap.has(epc)) {
+        isNew = true;
+        tagMap.set(epc, {
+          index: tagMap.size + 1,
+          epc: epc,
+          len: len,
+          count: 1,
+          rssi: rssi,
+          crc: crc,
+          firstSeen: now,
+          lastSeen: now,
+          isUpdated: true
+        });
+        playBeep();
+      } else {
+        const item = tagMap.get(epc);
+        item.count++;
+        item.rssi = rssi;
+        item.crc = crc;
+        item.lastSeen = now;
+        item.isUpdated = true;
+      }
+
+      if (!isPaused) {
+        requestAnimationFrame(renderTable);
+      }
+    }
+
+    // Render Table View
+    function renderTable() {
+      const tbody = document.getElementById('tagTableBody');
+      const search = document.getElementById('searchInput').value.trim().toUpperCase();
+
+      let tags = Array.from(tagMap.values());
+      if (search) {
+        tags = tags.filter(t => t.epc.includes(search));
+      }
+
+      if (tags.length === 0) {
+        tbody.innerHTML = `
+          <tr>
+            <td colspan="7">
+              <div class="empty-state">
+                <div class="empty-icon">&#128269;</div>
+                <p>${search ? 'No tags matching search filter' : 'No tags detected yet'}</p>
+              </div>
+            </td>
+          </tr>`;
+        return;
+      }
+
+      // Sort with latest seen first
+      tags.sort((a, b) => b.lastSeen - a.lastSeen);
+
+      let html = "";
+      for (let t of tags) {
+        const rssiDbm = t.rssi > 127 ? t.rssi - 256 : t.rssi;
+        const rssiPct = Math.min(100, Math.max(10, ((rssiDbm + 100) / 70) * 100));
+        const timeStr = t.lastSeen.toLocaleTimeString() + '.' + String(t.lastSeen.getMilliseconds()).padStart(3, '0');
+
+        html += `
+          <tr class="${t.isUpdated ? 'highlight' : ''}">
+            <td style="color: var(--text-muted); font-weight: 600;">${t.index}</td>
+            <td>
+              <div class="epc-text">
+                <span>${t.epc}</span>
+                <button class="copy-btn" onclick="copyText('${t.epc}')" title="Copy EPC">&#128203;</button>
+              </div>
+            </td>
+            <td>${t.len} B <span style="color: #6b7280; font-size: 11px;">(${t.len * 8}b)</span></td>
+            <td>
+              <div class="rssi-bar-container">
+                <div class="rssi-bar">
+                  <div class="rssi-fill" style="width: ${rssiPct}%;"></div>
+                </div>
+                <span style="font-size: 12px; font-weight: 600;">${rssiDbm} dBm</span>
+              </div>
+            </td>
+            <td><span class="reads-pill">${t.count}x</span></td>
+            <td style="font-family: monospace; color: #a5b4fc;">${t.crc}</td>
+            <td style="color: var(--text-muted); font-size: 12px;">${timeStr}</td>
+          </tr>`;
+        t.isUpdated = false;
+      }
+
+      tbody.innerHTML = html;
+
+      if (document.getElementById('autoScrollCheck').checked) {
+        const scrollElem = document.getElementById('tableScroll');
+        scrollElem.scrollTop = 0;
+      }
+    }
+
+    // Live Metrics Interval (1 Hz)
+    setInterval(() => {
+      document.getElementById('uniqueTagsCount').textContent = tagMap.size.toLocaleString();
+      document.getElementById('totalReadsCount').textContent = totalReads.toLocaleString();
+      document.getElementById('readRateVal').innerHTML = `${readRateCounter.toFixed(1)} <span style="font-size: 16px;">tags/s</span>`;
+      
+      const kbRate = (byteRateCounter / 1024.0).toFixed(1);
+      document.getElementById('throughputVal').innerHTML = `${kbRate} <span style="font-size: 16px;">KB/s</span>`;
+      document.getElementById('totalBytesVal').textContent = `${(totalBytesReceived / 1024.0).toFixed(1)} KB total stream`;
+
+      readRateCounter = 0;
+      byteRateCounter = 0;
+
+      if (sessionStartTime && isConnected) {
+        const sec = Math.floor((new Date() - sessionStartTime) / 1000);
+        const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+        const ss = String(sec % 60).padStart(2, '0');
+        document.getElementById('sessionTimerVal').textContent = `${mm}:${ss}`;
+        document.getElementById('packetSpeedSub').textContent = `Status: Streaming`;
+      } else if (!isConnected) {
+        document.getElementById('packetSpeedSub').textContent = `Status: Disconnected`;
+      }
+    }, 1000);
+
+    // 2-Way Command Sender
+    async function sendCommand() {
+      const input = document.getElementById('cmdInput');
+      const text = input.value.trim();
+      if (!text) return;
+      await sendText(text);
+      input.value = "";
+    }
+
+    async function sendText(text) {
+      if (!isConnected || !rxCharacteristic) {
+        alert("Please connect to the BLE device first.");
+        return;
+      }
+      try {
+        const encoder = new TextEncoder();
+        const payload = encoder.encode(text + "\r\n");
+        await rxCharacteristic.writeValue(payload);
+        log(`Sent: "${text}"`);
+      } catch (err) {
+        log(`Failed to send command: ${err.message}`);
+      }
+    }
+
+    // CSV Export
+    function exportCSV() {
+      if (tagMap.size === 0) {
+        alert("No tags to export.");
+        return;
+      }
+
+      let csv = "Index,EPC,Length_Bytes,Read_Count,Last_RSSI,CRC,First_Seen,Last_Seen\n";
+      for (let t of tagMap.values()) {
+        csv += `${t.index},"${t.epc}",${t.len},${t.count},${t.rssi},${t.crc},"${t.firstSeen.toISOString()}","${t.lastSeen.toISOString()}"\n`;
+      }
+
+      const blob = new Blob([csv], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `rfid_tags_${Date.now()}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    // Utilities
+    function clearInventory() {
+      tagMap.clear();
+      totalReads = 0;
+      totalBytesReceived = 0;
+      streamBuffer = [];
+      textBuffer = "";
+      renderTable();
+      log("Inventory cleared.");
+    }
+
+    function togglePause() {
+      isPaused = !isPaused;
+      document.getElementById('pauseBtn').textContent = isPaused ? "Resume Feed" : "Pause Feed";
+      if (!isPaused) renderTable();
+    }
+
+    function updateStatus(state, text) {
+      const badge = document.getElementById('statusBadge');
+      badge.className = `badge ${state}`;
+      document.getElementById('statusText').textContent = text;
+    }
+
+    function log(msg) {
+      const box = document.getElementById('terminalLogs');
+      const time = new Date().toLocaleTimeString();
+      const div = document.createElement('div');
+      div.className = 'terminal-line';
+      div.innerHTML = `<span class="time">[${time}]</span> ${msg}`;
+      box.appendChild(div);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function clearLogs() {
+      document.getElementById('terminalLogs').innerHTML = '';
+    }
+
+    function copyText(str) {
+      navigator.clipboard.writeText(str).then(() => {
+        log(`Copied to clipboard: ${str}`);
+      });
+    }
+  </script>
+</body>
+</html>
