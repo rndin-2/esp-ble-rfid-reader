@@ -113,27 +113,6 @@ static void rfid_send_inventory_cmd(uint8_t adr)
     // Transmit out UART1 TX (pin 17) to RFID reader
     uart_write_bytes(UART1_PORT_NUM, (const char *)cmd_frame, frame_len);
     s_cmd_send_count++;
-
-    uint16_t crc = cmd_frame[frame_len - 2] | (cmd_frame[frame_len - 1] << 8);
-    ESP_LOGI(TAG, "TX -> RFID [Cmd #%" PRIu32 "]: Inventory (Cmd: 0x%02X, Adr: 0x%02X, Len: %u, CRC: 0x%04X)",
-             s_cmd_send_count, CMD_INVENTORY, adr, (unsigned)cmd_frame[0], crc);
-    ESP_LOG_BUFFER_HEX_LEVEL(TAG, cmd_frame, frame_len, ESP_LOG_INFO);
-}
-
-/* Status Code Description Helper */
-static const char *get_rfid_status_desc(uint8_t status)
-{
-    switch (status) {
-        case 0x00: return "Success / OK";
-        case 0x01: return "Inventory Complete (Tags Returned)";
-        case 0x02: return "Inventory ScanTime Overflow";
-        case 0x03: return "More Data / Split Packet";
-        case 0x04: return "Reader Memory Full";
-        case 0xFB: return "No Tag Found in Field";
-        case 0xFC: return "Command Parameter Error";
-        case 0xFF: return "Command Execution Failure";
-        default:   return "Unknown Status";
-    }
 }
 
 /* Callback: Data received from Phone/Web via BLE RX Characteristic */
@@ -143,22 +122,16 @@ static void ble_uart_on_rx_handler(const uint8_t *data, size_t len)
         return;
     }
 
-    ESP_LOGI(TAG, "BLE -> ESP32: Received %u bytes from central", (unsigned)len);
-    ESP_LOG_BUFFER_HEX_LEVEL(TAG, data, len, ESP_LOG_INFO);
-
     // Handle text control commands
     if (len >= 3 && (memcmp(data, "INV", 3) == 0 || memcmp(data, "inv", 3) == 0 ||
                      memcmp(data, "SCAN", 4) == 0 || memcmp(data, "scan", 4) == 0)) {
-        ESP_LOGI(TAG, "BLE triggered manual Inventory scan");
         rfid_send_inventory_cmd(RFID_DEFAULT_ADDR);
         return;
     } else if (len >= 5 && (memcmp(data, "START", 5) == 0 || memcmp(data, "start", 5) == 0)) {
         s_auto_inventory_enabled = true;
-        ESP_LOGI(TAG, "Continuous Auto-Inventory Started");
         return;
     } else if (len >= 4 && (memcmp(data, "STOP", 4) == 0 || memcmp(data, "stop", 4) == 0)) {
         s_auto_inventory_enabled = false;
-        ESP_LOGI(TAG, "Continuous Auto-Inventory Stopped");
         return;
     }
 
@@ -226,23 +199,10 @@ static void rfid_uart_task(void *pvParameters)
                 if (crc_check == 0x0000) {
                     // Frame is verified and intact!
                     s_resp_recv_count++;
-                    uint8_t adr    = rx_frame_buf[1];
-                    uint8_t reCmd  = rx_frame_buf[2];
-                    uint8_t status = rx_frame_buf[3];
-                    uint16_t crc   = rx_frame_buf[expected_frame_len - 2] | (rx_frame_buf[expected_frame_len - 1] << 8);
 
-                    ESP_LOGI(TAG, "RX <- RFID [Resp #%" PRIu32 "]: %zu bytes [Len: %u, Adr: 0x%02X, reCmd: 0x%02X, Status: 0x%02X (%s), CRC: 0x%04X - VALID]",
-                             s_resp_recv_count, expected_frame_len, len_field, adr, reCmd, status, get_rfid_status_desc(status), crc);
-                    ESP_LOG_BUFFER_HEX_LEVEL(TAG, rx_frame_buf, expected_frame_len, ESP_LOG_INFO);
-
-                    // 5. Send the entire response frame as-is over Bluetooth LE
+                    // 5. Send the entire response frame as-is over Bluetooth LE (Fast path, zero logging)
                     if (ble_uart_is_connected()) {
-                        int err = ble_uart_tx(rx_frame_buf, expected_frame_len);
-                        if (err == BLE_UART_OK) {
-                            ESP_LOGD(TAG, "BLE -> Central: Sent %zu bytes response frame", expected_frame_len);
-                        } else {
-                            ESP_LOGW(TAG, "ble_uart_tx returned error %d", err);
-                        }
+                        ble_uart_tx(rx_frame_buf, expected_frame_len);
                     }
 
                     // Slide buffer forward past this valid frame
@@ -253,8 +213,6 @@ static void rfid_uart_task(void *pvParameters)
                 } else {
                     // CRC verification failed on this frame
                     s_crc_err_count++;
-                    ESP_LOGW(TAG, "CRC Mismatch (calc: 0x%04X != 0x0000) on %zu bytes frame (Len field: %u). Sliding buffer...",
-                             crc_check, expected_frame_len, len_field);
                     memmove(&rx_frame_buf[0], &rx_frame_buf[1], --rx_buf_len);
                 }
             }
