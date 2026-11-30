@@ -24,6 +24,7 @@
 #include <inttypes.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/queue.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
@@ -31,6 +32,9 @@
 #include "driver/uart.h"
 #include "driver/gpio.h"
 #include "ble_uart.h"
+#include "tinyusb.h"
+#include "tinyusb_default_config.h"
+#include "class/hid/hid_device.h"
 
 #define TAG "UHF_RFID_APP"
 
@@ -139,6 +143,156 @@ static void ble_uart_on_rx_handler(const uint8_t *data, size_t len)
     uart_write_bytes(UART1_PORT_NUM, (const char *)data, len);
 }
 
+/************* TinyUSB HID Descriptors & Callbacks ****************/
+
+#define TUSB_DESC_TOTAL_LEN      (TUD_CONFIG_DESC_LEN + CFG_TUD_HID * TUD_HID_DESC_LEN)
+
+const uint8_t hid_report_descriptor[] = {
+    TUD_HID_REPORT_DESC_KEYBOARD(HID_REPORT_ID(HID_ITF_PROTOCOL_KEYBOARD)),
+};
+
+const char *hid_string_descriptor[5] = {
+    (char[]){0x09, 0x04},       // 0: Supported language English (0x0409)
+    "Espressif Systems",        // 1: Manufacturer
+    "ESP32-S3 RFID Keyboard",   // 2: Product
+    "123456",                   // 3: Serial number
+    "RFID HID Interface",       // 4: Interface
+};
+
+static const uint8_t hid_configuration_descriptor[] = {
+    // Configuration number, interface count, string index, total length, attribute, power in mA
+    TUD_CONFIG_DESCRIPTOR(1, 1, 0, TUSB_DESC_TOTAL_LEN, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 100),
+
+    // Interface number, string index, boot protocol, report descriptor len, EP In address, size & polling interval
+    TUD_HID_DESCRIPTOR(0, 4, false, sizeof(hid_report_descriptor), 0x81, 16, 5),
+};
+
+uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
+{
+    (void)instance;
+    return hid_report_descriptor;
+}
+
+uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_t report_type, uint8_t *buffer, uint16_t reqlen)
+{
+    (void)instance;
+    (void)report_id;
+    (void)report_type;
+    (void)buffer;
+    (void)reqlen;
+    return 0;
+}
+
+void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_t report_type, uint8_t const *buffer, uint16_t bufsize)
+{
+    (void)instance;
+    (void)report_id;
+    (void)report_type;
+    (void)buffer;
+    (void)bufsize;
+}
+
+/* HID EPC typing queue item */
+typedef struct {
+    char epc_str[64];
+    size_t len;
+} hid_epc_msg_t;
+
+static QueueHandle_t s_hid_epc_queue = NULL;
+
+/* Dedicated FreeRTOS task to type EPC keystrokes over USB HID Keyboard */
+static void usb_hid_task(void *pvParameters)
+{
+    hid_epc_msg_t msg;
+    while (1) {
+        if (xQueueReceive(s_hid_epc_queue, &msg, portMAX_DELAY)) {
+            // Constraint check: if BLE device connects while waiting in queue, prioritize BLE and skip typing
+            if (ble_uart_is_connected()) {
+                continue;
+            }
+
+            for (size_t i = 0; i < msg.len; i++) {
+                if (!tud_mounted()) {
+                    break;
+                }
+                char c = msg.epc_str[i];
+                uint8_t keycode = HID_KEY_NONE;
+
+                if (c >= 'a' && c <= 'z') {
+                    keycode = HID_KEY_A + (c - 'a');
+                } else if (c >= 'A' && c <= 'Z') {
+                    keycode = HID_KEY_A + (c - 'A');
+                } else if (c >= '1' && c <= '9') {
+                    keycode = HID_KEY_1 + (c - '1');
+                } else if (c == '0') {
+                    keycode = HID_KEY_0;
+                } else if (c == '\n' || c == '\r') {
+                    keycode = HID_KEY_ENTER;
+                } else if (c == ' ') {
+                    keycode = HID_KEY_SPACE;
+                }
+
+                if (keycode != HID_KEY_NONE) {
+                    // Wait until HID endpoint is ready to accept a report
+                    int wait_count = 50;
+                    while (!tud_hid_n_ready(0) && wait_count-- > 0) {
+                        vTaskDelay(pdMS_TO_TICKS(2));
+                    }
+                    if (!tud_hid_n_ready(0)) {
+                        continue;
+                    }
+
+                    // Key Press
+                    uint8_t report_key[6] = { keycode, 0, 0, 0, 0, 0 };
+                    tud_hid_keyboard_report(HID_ITF_PROTOCOL_KEYBOARD, 0, report_key);
+                    vTaskDelay(pdMS_TO_TICKS(6));
+
+                    // Wait until ready for key release
+                    wait_count = 50;
+                    while (!tud_hid_n_ready(0) && wait_count-- > 0) {
+                        vTaskDelay(pdMS_TO_TICKS(2));
+                    }
+
+                    // Key Release
+                    tud_hid_keyboard_report(HID_ITF_PROTOCOL_KEYBOARD, 0, NULL);
+                    vTaskDelay(pdMS_TO_TICKS(6));
+                }
+            }
+        }
+    }
+}
+
+/* Initialize TinyUSB HID Keyboard */
+static esp_err_t init_usb_hid(void)
+{
+    ESP_LOGI(TAG, "Initializing USB HID Keyboard...");
+    tinyusb_config_t tusb_cfg = TINYUSB_DEFAULT_CONFIG();
+
+    tusb_cfg.descriptor.device = NULL;
+    tusb_cfg.descriptor.full_speed_config = hid_configuration_descriptor;
+    tusb_cfg.descriptor.string = hid_string_descriptor;
+    tusb_cfg.descriptor.string_count = sizeof(hid_string_descriptor) / sizeof(hid_string_descriptor[0]);
+#if (TUD_OPT_HIGH_SPEED)
+    tusb_cfg.descriptor.high_speed_config = hid_configuration_descriptor;
+#endif
+
+    esp_err_t ret = tinyusb_driver_install(&tusb_cfg);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "TinyUSB driver install failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+
+    s_hid_epc_queue = xQueueCreate(32, sizeof(hid_epc_msg_t));
+    if (s_hid_epc_queue == NULL) {
+        ESP_LOGE(TAG, "Failed to create HID EPC queue");
+        return ESP_ERR_NO_MEM;
+    }
+
+    xTaskCreate(usb_hid_task, "usb_hid_task", 4096, NULL, 5, NULL);
+    ESP_LOGI(TAG, "USB HID Keyboard initialized successfully");
+    return ESP_OK;
+}
+
 /* FreeRTOS Task: Manages Inventory Command Transmission & Response Reception */
 static void rfid_uart_task(void *pvParameters)
 {
@@ -200,9 +354,34 @@ static void rfid_uart_task(void *pvParameters)
                     // Frame is verified and intact!
                     s_resp_recv_count++;
 
-                    // 5. Send the entire response frame as-is over Bluetooth LE (Fast path, zero logging)
+                    // 5. Dual dispatch: BLE (priority) vs USB HID Keyboard (fallback)
                     if (ble_uart_is_connected()) {
                         ble_uart_tx(rx_frame_buf, expected_frame_len);
+                    } else if (tud_mounted()) {
+                        // In case no bluetooth device is connected, and USB HID is connected:
+                        // Extract EPC and queue to HID keyboard typing task
+                        if (expected_frame_len >= 8 && rx_frame_buf[2] == CMD_INVENTORY) {
+                            uint8_t status = rx_frame_buf[3];
+                            if (status == 0x03 || status == 0x04) {
+                                uint8_t epc_byte_len = rx_frame_buf[6];
+                                if (epc_byte_len > 0 && epc_byte_len <= 30 &&
+                                    (size_t)(7 + epc_byte_len) <= expected_frame_len - 2) {
+                                    hid_epc_msg_t msg;
+                                    size_t pos = 0;
+                                    for (size_t i = 0; i < epc_byte_len; i++) {
+                                        pos += snprintf(&msg.epc_str[pos], sizeof(msg.epc_str) - pos,
+                                                        "%02X", rx_frame_buf[7 + i]);
+                                    }
+                                    if (pos < sizeof(msg.epc_str) - 1) {
+                                        msg.epc_str[pos++] = '\n';
+                                    }
+                                    msg.epc_str[pos] = '\0';
+                                    msg.len = pos;
+
+                                    xQueueSend(s_hid_epc_queue, &msg, 0);
+                                }
+                            }
+                        }
                     }
 
                     // Slide buffer forward past this valid frame
@@ -256,7 +435,10 @@ void app_main(void)
     /* 2. Configure UART1 (TX: pin 17, RX: pin 18) */
     ESP_ERROR_CHECK(init_uart1());
 
-    /* 3. Determine Bluetooth Device Name using MAC address suffix */
+    /* 3. Configure USB HID Keyboard (TinyUSB on native USB port) */
+    ESP_ERROR_CHECK(init_usb_hid());
+
+    /* 4. Determine Bluetooth Device Name using MAC address suffix */
     uint8_t mac[6] = {0};
     esp_read_mac(mac, ESP_MAC_BT);
     char device_name[32];
