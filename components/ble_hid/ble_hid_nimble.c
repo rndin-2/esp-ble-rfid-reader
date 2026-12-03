@@ -676,20 +676,28 @@ int ble_hid_send_keyboard_report(const uint8_t report[8])
                           ? s_boot_in_val_handle
                           : s_report_in_val_handle;
 
-    struct os_mbuf *om = ble_hs_mbuf_from_flat(s_input_report, sizeof(s_input_report));
-    if (om == NULL) {
-        return BLE_HID_ENOMEM;
-    }
+    for (int attempt = 0; attempt < 2; attempt++) {
+        struct os_mbuf *om = ble_hs_mbuf_from_flat(s_input_report, sizeof(s_input_report));
+        if (om == NULL) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
 
-    int rc = ble_gatts_notify_custom(conn_handle, val_handle, om);
-    if (rc != 0) {
-        ESP_LOGW(TAG, "HID notify failed: rc=%d", rc);
+        int rc = ble_gatts_notify_custom(conn_handle, val_handle, om);
+        if (rc == 0) {
+            return BLE_HID_OK;
+        }
         if (rc == BLE_HS_ENOTSUP) {
             os_mbuf_free_chain(om);
         }
+        if (rc == BLE_HS_ENOMEM && attempt == 0) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
+        ESP_LOGW(TAG, "HID notify failed: rc=%d", rc);
         return xlate_rc(rc);
     }
-    return BLE_HID_OK;
+    return BLE_HID_ENOMEM;
 }
 
 int ble_hid_send_key(uint8_t modifier, uint8_t keycode)
@@ -701,10 +709,10 @@ int ble_hid_send_key(uint8_t modifier, uint8_t keycode)
     if (rc != BLE_HID_OK) {
         return rc;
     }
-    vTaskDelay(pdMS_TO_TICKS(15));
+    vTaskDelay(pdMS_TO_TICKS(30));
 
     rc = ble_hid_send_keyboard_report(release);
-    vTaskDelay(pdMS_TO_TICKS(15));
+    vTaskDelay(pdMS_TO_TICKS(30));
     return rc;
 }
 
