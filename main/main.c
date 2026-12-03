@@ -27,11 +27,14 @@
 #include "freertos/queue.h"
 #include "esp_log.h"
 #include "esp_mac.h"
+#include "esp_system.h"
 #include "esp_timer.h"
+#include "nvs.h"
 #include "nvs_flash.h"
 #include "driver/uart.h"
 #include "driver/gpio.h"
 #include "ble_uart.h"
+#include "ble_hid.h"
 #include "tinyusb.h"
 #include "tinyusb_default_config.h"
 #include "class/hid/hid_device.h"
@@ -56,7 +59,20 @@
 /* Inventory Polling Interval */
 #define RFID_INVENTORY_INTERVAL_MS  600     /* Automatic inventory scan cycle (ms) - allows 500ms scan time */
 
+/* BOOT Button & NVS Profile Persistence */
+#define BOOT_BUTTON_GPIO            GPIO_NUM_0
+#define BOOT_POLL_INTERVAL_MS       20
+#define BOOT_DEBOUNCE_TICKS         3       /* 3 * 20ms = 60ms (> 50ms) */
+#define NVS_NAMESPACE               "rfid_cfg"
+#define NVS_KEY_BLE_MODE            "ble_mode"
+
+typedef enum {
+    BLE_MODE_UART = 0,
+    BLE_MODE_HID  = 1,
+} ble_profile_mode_t;
+
 /* Global State */
+static ble_profile_mode_t s_ble_mode = BLE_MODE_UART;
 static bool s_auto_inventory_enabled = true;
 static uint32_t s_cmd_send_count = 0;
 static uint32_t s_resp_recv_count = 0;
@@ -200,40 +216,62 @@ typedef struct {
 
 static QueueHandle_t s_hid_epc_queue = NULL;
 
-/* Dedicated FreeRTOS task to type EPC keystrokes over USB HID Keyboard */
-static void usb_hid_task(void *pvParameters)
+/* Map ASCII character to standard USB/BLE HID Keyboard Usage ID */
+static uint8_t ascii_to_hid_keycode(char c)
+{
+    if (c >= 'a' && c <= 'z') {
+        return HID_KEY_A + (c - 'a');
+    } else if (c >= 'A' && c <= 'Z') {
+        return HID_KEY_A + (c - 'A');
+    } else if (c >= '1' && c <= '9') {
+        return HID_KEY_1 + (c - '1');
+    } else if (c == '0') {
+        return HID_KEY_0;
+    } else if (c == '\n' || c == '\r') {
+        return HID_KEY_ENTER;
+    } else if (c == ' ') {
+        return HID_KEY_SPACE;
+    }
+    return HID_KEY_NONE;
+}
+
+static bool ble_hid_is_ready(void)
+{
+    /* Do not gate on ble_hid_is_subscribed(): bonded reconnects often skip
+     * rewriting the CCCD because NimBLE persists subscriptions in NVS. */
+    return (s_ble_mode == BLE_MODE_HID) &&
+           ble_hid_is_connected() &&
+           ble_hid_is_encrypted();
+}
+
+/* Dedicated FreeRTOS task to type EPC keystrokes over BLE HID or USB HID Keyboard */
+static void hid_typing_task(void *pvParameters)
 {
     hid_epc_msg_t msg;
     while (1) {
         if (xQueueReceive(s_hid_epc_queue, &msg, portMAX_DELAY)) {
-            // Constraint check: if BLE device connects while waiting in queue, prioritize BLE and skip typing
-            if (ble_uart_is_connected()) {
+            /* In UART mode, BLE UART takes priority over USB HID */
+            if (s_ble_mode == BLE_MODE_UART && ble_uart_is_connected()) {
                 continue;
             }
 
+            bool use_ble_hid = ble_hid_is_ready();
+
             for (size_t i = 0; i < msg.len; i++) {
-                if (!tud_mounted()) {
-                    break;
-                }
-                char c = msg.epc_str[i];
-                uint8_t keycode = HID_KEY_NONE;
-
-                if (c >= 'a' && c <= 'z') {
-                    keycode = HID_KEY_A + (c - 'a');
-                } else if (c >= 'A' && c <= 'Z') {
-                    keycode = HID_KEY_A + (c - 'A');
-                } else if (c >= '1' && c <= '9') {
-                    keycode = HID_KEY_1 + (c - '1');
-                } else if (c == '0') {
-                    keycode = HID_KEY_0;
-                } else if (c == '\n' || c == '\r') {
-                    keycode = HID_KEY_ENTER;
-                } else if (c == ' ') {
-                    keycode = HID_KEY_SPACE;
+                uint8_t keycode = ascii_to_hid_keycode(msg.epc_str[i]);
+                if (keycode == HID_KEY_NONE) {
+                    continue;
                 }
 
-                if (keycode != HID_KEY_NONE) {
-                    // Wait until HID endpoint is ready to accept a report
+                if (use_ble_hid) {
+                    if (!ble_hid_is_ready()) {
+                        break;
+                    }
+                    ble_hid_send_key(0, keycode);
+                } else {
+                    if (!tud_mounted()) {
+                        break;
+                    }
                     int wait_count = 50;
                     while (!tud_hid_n_ready(0) && wait_count-- > 0) {
                         vTaskDelay(pdMS_TO_TICKS(2));
@@ -242,18 +280,15 @@ static void usb_hid_task(void *pvParameters)
                         continue;
                     }
 
-                    // Key Press
                     uint8_t report_key[6] = { keycode, 0, 0, 0, 0, 0 };
                     tud_hid_keyboard_report(HID_ITF_PROTOCOL_KEYBOARD, 0, report_key);
                     vTaskDelay(pdMS_TO_TICKS(6));
 
-                    // Wait until ready for key release
                     wait_count = 50;
                     while (!tud_hid_n_ready(0) && wait_count-- > 0) {
                         vTaskDelay(pdMS_TO_TICKS(2));
                     }
 
-                    // Key Release
                     tud_hid_keyboard_report(HID_ITF_PROTOCOL_KEYBOARD, 0, NULL);
                     vTaskDelay(pdMS_TO_TICKS(6));
                 }
@@ -288,9 +323,35 @@ static esp_err_t init_usb_hid(void)
         return ESP_ERR_NO_MEM;
     }
 
-    xTaskCreate(usb_hid_task, "usb_hid_task", 4096, NULL, 5, NULL);
+    xTaskCreate(hid_typing_task, "hid_typing_task", 4096, NULL, 5, NULL);
     ESP_LOGI(TAG, "USB HID Keyboard initialized successfully");
     return ESP_OK;
+}
+
+static void queue_epc_for_hid(const uint8_t *frame, size_t expected_frame_len)
+{
+    if (expected_frame_len >= 8 && frame[2] == CMD_INVENTORY) {
+        uint8_t status = frame[3];
+        if (status == 0x03 || status == 0x04) {
+            uint8_t epc_byte_len = frame[6];
+            if (epc_byte_len > 0 && epc_byte_len <= 30 &&
+                (size_t)(7 + epc_byte_len) <= expected_frame_len - 2) {
+                hid_epc_msg_t msg;
+                size_t pos = 0;
+                for (size_t i = 0; i < epc_byte_len; i++) {
+                    pos += snprintf(&msg.epc_str[pos], sizeof(msg.epc_str) - pos,
+                                    "%02X", frame[7 + i]);
+                }
+                if (pos < sizeof(msg.epc_str) - 1) {
+                    msg.epc_str[pos++] = '\n';
+                }
+                msg.epc_str[pos] = '\0';
+                msg.len = pos;
+
+                xQueueSend(s_hid_epc_queue, &msg, 0);
+            }
+        }
+    }
 }
 
 /* FreeRTOS Task: Manages Inventory Command Transmission & Response Reception */
@@ -354,34 +415,11 @@ static void rfid_uart_task(void *pvParameters)
                     // Frame is verified and intact!
                     s_resp_recv_count++;
 
-                    // 5. Dual dispatch: BLE (priority) vs USB HID Keyboard (fallback)
-                    if (ble_uart_is_connected()) {
+                    // 5. Dispatch: BLE UART -> BLE HID -> USB HID Keyboard
+                    if (s_ble_mode == BLE_MODE_UART && ble_uart_is_connected()) {
                         ble_uart_tx(rx_frame_buf, expected_frame_len);
-                    } else if (tud_mounted()) {
-                        // In case no bluetooth device is connected, and USB HID is connected:
-                        // Extract EPC and queue to HID keyboard typing task
-                        if (expected_frame_len >= 8 && rx_frame_buf[2] == CMD_INVENTORY) {
-                            uint8_t status = rx_frame_buf[3];
-                            if (status == 0x03 || status == 0x04) {
-                                uint8_t epc_byte_len = rx_frame_buf[6];
-                                if (epc_byte_len > 0 && epc_byte_len <= 30 &&
-                                    (size_t)(7 + epc_byte_len) <= expected_frame_len - 2) {
-                                    hid_epc_msg_t msg;
-                                    size_t pos = 0;
-                                    for (size_t i = 0; i < epc_byte_len; i++) {
-                                        pos += snprintf(&msg.epc_str[pos], sizeof(msg.epc_str) - pos,
-                                                        "%02X", rx_frame_buf[7 + i]);
-                                    }
-                                    if (pos < sizeof(msg.epc_str) - 1) {
-                                        msg.epc_str[pos++] = '\n';
-                                    }
-                                    msg.epc_str[pos] = '\0';
-                                    msg.len = pos;
-
-                                    xQueueSend(s_hid_epc_queue, &msg, 0);
-                                }
-                            }
-                        }
+                    } else if (ble_hid_is_ready() || tud_mounted()) {
+                        queue_epc_for_hid(rx_frame_buf, expected_frame_len);
                     }
 
                     // Slide buffer forward past this valid frame
@@ -420,11 +458,85 @@ static esp_err_t init_uart1(void)
     return ESP_OK;
 }
 
+static ble_profile_mode_t load_ble_mode_from_nvs(void)
+{
+    nvs_handle_t handle;
+    uint8_t mode = BLE_MODE_UART;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle) == ESP_OK) {
+        if (nvs_get_u8(handle, NVS_KEY_BLE_MODE, &mode) != ESP_OK) {
+            mode = BLE_MODE_UART;
+        }
+        nvs_close(handle);
+    }
+    return (mode == BLE_MODE_HID) ? BLE_MODE_HID : BLE_MODE_UART;
+}
+
+static esp_err_t save_ble_mode_to_nvs(ble_profile_mode_t mode)
+{
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = nvs_set_u8(handle, NVS_KEY_BLE_MODE, (uint8_t)mode);
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    return err;
+}
+
+/* FreeRTOS Task: Monitors onboard BOOT button (GPIO 0) to toggle BLE profile */
+static void boot_button_task(void *pvParameters)
+{
+    const gpio_config_t btn_cfg = {
+        .pin_bit_mask = (1ULL << BOOT_BUTTON_GPIO),
+        .mode         = GPIO_MODE_INPUT,
+        .pull_up_en   = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&btn_cfg);
+
+    int low_ticks = 0;
+    while (1) {
+        if (gpio_get_level(BOOT_BUTTON_GPIO) == 0) {
+            low_ticks++;
+            if (low_ticks >= BOOT_DEBOUNCE_TICKS) {
+                ble_profile_mode_t next_mode = (s_ble_mode == BLE_MODE_UART)
+                                               ? BLE_MODE_HID
+                                               : BLE_MODE_UART;
+                ESP_LOGI(TAG, "BOOT button pressed: switching BLE profile to %s",
+                         next_mode == BLE_MODE_HID ? "HID (S3-RFID-KB)" : "UART (S3-RFID-UART)");
+
+                /* Wait for release (up to 1s) before rebooting */
+                for (int i = 0; i < 50 && gpio_get_level(BOOT_BUTTON_GPIO) == 0; i++) {
+                    vTaskDelay(pdMS_TO_TICKS(BOOT_POLL_INTERVAL_MS));
+                }
+
+                save_ble_mode_to_nvs(next_mode);
+
+                /* Gracefully disconnect any active BLE peer before restarting */
+                if (s_ble_mode == BLE_MODE_UART) {
+                    ble_uart_close();
+                } else {
+                    ble_hid_close();
+                }
+
+                esp_restart();
+            }
+        } else {
+            low_ticks = 0;
+        }
+        vTaskDelay(pdMS_TO_TICKS(BOOT_POLL_INTERVAL_MS));
+    }
+}
+
 void app_main(void)
 {
     ESP_LOGI(TAG, "Starting ESP32-S3 UHF RFID Reader Master & BLE Bridge");
 
-    /* 1. Initialize NVS (required for Bluetooth calibration) */
+    /* 1. Initialize NVS (required for Bluetooth calibration & profile persistence) */
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -432,31 +544,36 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(err);
 
+    s_ble_mode = load_ble_mode_from_nvs();
+    ESP_LOGI(TAG, "Active BLE Profile: %s",
+             s_ble_mode == BLE_MODE_HID ? "BLE HID (Keyboard)" : "BLE UART (App)");
+
     /* 2. Configure UART1 (TX: pin 17, RX: pin 18) */
     ESP_ERROR_CHECK(init_uart1());
 
     /* 3. Configure USB HID Keyboard (TinyUSB on native USB port) */
     ESP_ERROR_CHECK(init_usb_hid());
 
-    /* 4. Determine Bluetooth Device Name using MAC address suffix */
-    uint8_t mac[6] = {0};
-    esp_read_mac(mac, ESP_MAC_BT);
-    char device_name[32];
-    snprintf(device_name, sizeof(device_name), "S3-RFID-%02X%02X", mac[4], mac[5]);
-    ESP_LOGI(TAG, "BLE Device Name: %s", device_name);
+    /* 4. Start selected BLE profile */
+    if (s_ble_mode == BLE_MODE_UART) {
+        ble_uart_config_t ble_cfg = {
+            .encrypted      = false,
+            .device_name    = "S3-RFID-UART",
+            .ble_uart_on_rx = ble_uart_on_rx_handler,
+        };
+        ESP_ERROR_CHECK(ble_uart_install(&ble_cfg));
+        ESP_ERROR_CHECK(ble_uart_open());
+        ESP_LOGI(TAG, "BLE UART active and advertising as 'S3-RFID-UART'");
+    } else {
+        ble_hid_config_t hid_cfg = {
+            .device_name = "S3-RFID-KB",
+        };
+        ESP_ERROR_CHECK(ble_hid_install(&hid_cfg));
+        ESP_ERROR_CHECK(ble_hid_open());
+        ESP_LOGI(TAG, "BLE HID active and advertising as 'S3-RFID-KB'");
+    }
 
-    /* 4. Install and configure BLE UART (unencrypted for plug-and-play phone/web connection) */
-    ble_uart_config_t ble_cfg = {
-        .encrypted      = false,
-        .device_name    = device_name,
-        .ble_uart_on_rx = ble_uart_on_rx_handler,
-    };
-    ESP_ERROR_CHECK(ble_uart_install(&ble_cfg));
-
-    /* 5. Start BLE advertising */
-    ESP_ERROR_CHECK(ble_uart_open());
-    ESP_LOGI(TAG, "BLE UART active and advertising as '%s'", device_name);
-
-    /* 6. Start UHF RFID master communication task */
+    /* 5. Start BOOT button profile-toggle task & UHF RFID master task */
+    xTaskCreate(boot_button_task, "boot_button_task", 3072, NULL, 4, NULL);
     xTaskCreate(rfid_uart_task, "rfid_uart_task", 4096, NULL, 10, NULL);
 }

@@ -22,8 +22,8 @@
   "idf.openOcdConfigs": [
     "board/esp32s3-builtin.cfg"
   ],
-  "idf.port": "/dev/ttyACM0",
-  "idf.currentSetup": "/home/megatron/.espressif/v6.0.2/esp-idf",
+  "idf.port": "COM5",
+  "idf.currentSetup": "C:\\esp\\v6.0.2\\esp-idf",
   "idf.customExtraVars": {
     "IDF_TARGET": "esp32s3"
   },
@@ -33,5 +33,6 @@
     "--query-driver=**",
     "--compile-commands-dir=/home/megatron/Documents/ESP-BLE/sample_project/build"
   ],
-  "idf.flashType": "UART"
+  "idf.flashType": "UART",
+  "idf.monitorPort": "COM6"
 }
